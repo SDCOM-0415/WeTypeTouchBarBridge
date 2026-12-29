@@ -24,37 +24,51 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.arch }}
+    name: Build macOS (x86_64 + arm64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, arm64]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Compile for ${{ matrix.arch }}
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
+      - name: Compile, sign, verify, and package both architectures
         shell: bash
         run: |
           set -euo pipefail
-          APP="build/WeTypeTouchBarBridge.app"
-          BIN="$APP/Contents/MacOS/WeTypeTouchBarBridge"
-          mkdir -p "$APP/Contents/MacOS"
+          for TARGET_ARCH in x86_64 arm64; do
+            APP="build/WeTypeTouchBarBridge.app"
+            BIN="$APP/Contents/MacOS/WeTypeTouchBarBridge"
+            rm -rf "$APP"
+            mkdir -p "$APP/Contents/MacOS"
 
-          xcrun clang -arch "$TARGET_ARCH" \
-            -fobjc-arc -fmodules -mmacosx-version-min=13.0 \
-            -O2 -Wall -Wextra \
-            -framework Cocoa \
-            -framework ApplicationServices \
-            -framework Carbon \
-            -framework ServiceManagement \
-            main.m UpdateChecker.m -o "$BIN"
+            echo "=== Compile $TARGET_ARCH ==="
+            xcrun clang -arch "$TARGET_ARCH" \
+              -fobjc-arc -fmodules -mmacosx-version-min=13.0 \
+              -O2 -Wall -Wextra \
+              -framework Cocoa \
+              -framework ApplicationServices \
+              -framework Carbon \
+              -framework ServiceManagement \
+              main.m UpdateChecker.m -o "$BIN"
 
-          cp Info.plist "$APP/Contents/Info.plist"
+            cp Info.plist "$APP/Contents/Info.plist"
+
+            echo "=== Sign $TARGET_ARCH ==="
+            codesign --force --sign "WeTypeTouchBarBridge Developer" \
+              --keychain "$SIGNING_KEYCHAIN" "$APP"
+
+            echo "=== Verify $TARGET_ARCH ==="
+            lipo -info "$BIN"
+            ACTUAL_ARCHS="$(lipo -archs "$BIN")"
+            test "$ACTUAL_ARCHS" = "$TARGET_ARCH"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            REQUIREMENT="$(codesign -dr - "$APP" 2>&1)"
+            printf "%s\n" "$REQUIREMENT"
+            [[ "$REQUIREMENT" == *'certificate root = H"f8dd3bbd25899e443aff0fa9b97a37d74b821520"'* ]]
+
+            echo "=== Package $TARGET_ARCH ==="
+            ditto -c -k --keepParent "$APP" "build/WeTypeTouchBarBridge-${TARGET_ARCH}.zip"
+          done
 
       - name: Import signing certificate
         shell: bash
@@ -83,45 +97,11 @@ jobs:
           rm -f "$P12_FILE"
           echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
 
-      - name: Sign with dedicated test identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Match the tested local signing command by common name. A self-signed
-          # identity can be omitted from the valid-only SHA-1 identity lookup.
-          codesign --force --sign "WeTypeTouchBarBridge Developer" \
-            --keychain "$SIGNING_KEYCHAIN" build/WeTypeTouchBarBridge.app
-
-      - name: Verify architecture and signature
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          APP="build/WeTypeTouchBarBridge.app"
-          BIN="$APP/Contents/MacOS/WeTypeTouchBarBridge"
-          lipo -info "$BIN"
-          ACTUAL_ARCHS="$(lipo -archs "$BIN")"
-          test "$ACTUAL_ARCHS" = "$TARGET_ARCH"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          REQUIREMENT="$(codesign -dr - "$APP" 2>&1)"
-          printf "%s\n" "$REQUIREMENT"
-          [[ "$REQUIREMENT" == *'certificate root = H"f8dd3bbd25899e443aff0fa9b97a37d74b821520"'* ]]
-
-      - name: Package
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd build
-          ditto -c -k --keepParent WeTypeTouchBarBridge.app "WeTypeTouchBarBridge-${TARGET_ARCH}.zip"
-
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WeTypeTouchBarBridge-${{ matrix.arch }}
-          path: build/WeTypeTouchBarBridge-${{ matrix.arch }}.zip
+          name: WeTypeTouchBarBridge-macos
+          path: build/WeTypeTouchBarBridge-*.zip
           if-no-files-found: error
 
       - name: Cleanup signing keychain
