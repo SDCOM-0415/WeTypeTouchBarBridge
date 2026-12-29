@@ -54,7 +54,7 @@
 4. 在「系统设置 → 隐私与安全性 → 辅助功能」中授予程序权限。输入拼音后，候选词会显示在 Touch Bar 上。
 5. 如需开机启动，可在菜单栏「候1」启用「登录时启动」。
 
-**安全与兼容性：** 安装包未使用 Apple Developer ID 签名或公证，macOS 可能提示拦截；请仅从可信来源下载，不建议全局关闭 Gatekeeper。2018 款 Intel Touch Bar Mac 已通过实机验证；Apple Silicon 版本已通过 CI 构建，但尚无对应 Touch Bar 设备的实测记录。
+**安全与兼容性：** 安装包使用项目固定的 `WeTypeTouchBarBridge Developer` 自签测试证书，未使用 Apple Developer ID 签名或公证，macOS 可能提示拦截；请仅从可信来源下载，不建议全局关闭 Gatekeeper。本地 `build.sh` 和 GitHub Actions 使用同一签名身份，以便更新时保留辅助功能授权；如果本地钥匙串缺少该证书和私钥，构建会直接失败，不会退回 ad-hoc 签名。2018 款 Intel Touch Bar Mac 已通过实机验证；Apple Silicon 版本已通过 CI 构建，但尚无对应 Touch Bar 设备的实测记录。
 
 ## 自动检查更新
 

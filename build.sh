@@ -5,6 +5,7 @@ PROJECT_DIR="$PWD"
 NAME="WeTypeTouchBarBridge.app"
 BUILD_DIR="$PROJECT_DIR/build"
 STAGED_APP="$BUILD_DIR/$NAME"
+SIGNING_IDENTITY="WeTypeTouchBarBridge Developer"
 
 if ! xcrun --find clang >/dev/null 2>&1; then
   echo '需要 Xcode Command Line Tools：xcode-select --install' >&2
@@ -50,7 +51,16 @@ xcrun clang -fobjc-arc -fmodules -mmacosx-version-min=13.0 -O2 -Wall -Wextra \
   -framework ServiceManagement \
   main.m UpdateChecker.m -o "$STAGED_APP/Contents/MacOS/WeTypeTouchBarBridge"
 cp Info.plist "$STAGED_APP/Contents/Info.plist"
-codesign --force --sign - "$STAGED_APP"
+echo "使用签名身份：$SIGNING_IDENTITY"
+# Keep local builds on the same self-signed identity used by GitHub Actions.
+# Failing here is intentional. Falling back to ad-hoc would change the app's
+# code-signing identity and can force users to grant Accessibility permission again.
+if ! codesign --force --sign "$SIGNING_IDENTITY" "$STAGED_APP"; then
+  echo "找不到可用的签名身份：$SIGNING_IDENTITY" >&2
+  echo "请将与 GitHub Actions 相同的证书和私钥导入当前用户钥匙串后重试。" >&2
+  exit 1
+fi
+codesign --verify --deep --strict "$STAGED_APP"
 echo "构建完成：$STAGED_APP"
 
 TARGET_APP="$DEST_DIR/$NAME"

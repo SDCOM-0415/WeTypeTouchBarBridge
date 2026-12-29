@@ -84,6 +84,8 @@ static NSString *const kCandidatesIdentifier = @"org.example.wetype-touchbar.can
 @property(nonatomic,assign) BOOL presented;
 @property(nonatomic,assign) BOOL enabled;
 @property(nonatomic,assign) pid_t lastPID;
+@property(nonatomic,assign) NSUInteger consecutiveDiscoveryMisses;
+@property(nonatomic,assign) NSTimeInterval lastDiscoveryLogTime;
 @property(nonatomic,assign) NSInteger pressedCandidateIndex;
 @end
 
@@ -112,9 +114,34 @@ static void walk(AXUIElementRef element, NSMutableArray<NSString *> *values, NSU
     }
 }
 
+static NSString *currentInputSourceBundleID(void) {
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    if (!source) return nil;
+    NSString *sourceID = [(__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID) copy];
+    NSString *bundleID = [sourceID hasPrefix:@"com.tencent.inputmethod.wetype"] ? kWeTypeBundle : nil;
+    CFRelease(source);
+    return bundleID;
+}
+
 static pid_t wetypePID(void) {
+    // The exact bundle ID is the authoritative match. Some macOS/input-method
+    // launches expose the current source's bundle ID instead, so keep a narrow
+    // fallback for that case and for the known WeType executable name.
+    NSString *sourceBundleID = currentInputSourceBundleID();
     NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:kWeTypeBundle];
     for (NSRunningApplication *app in apps) if (!app.isTerminated) return app.processIdentifier;
+
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.isTerminated) continue;
+        NSString *bundleID = app.bundleIdentifier ?: @"";
+        NSString *executable = app.executableURL.lastPathComponent.lowercaseString ?: @"";
+        NSString *name = app.localizedName.lowercaseString ?: @"";
+        if (sourceBundleID.length && [bundleID caseInsensitiveCompare:sourceBundleID] == NSOrderedSame) return app.processIdentifier;
+        if ([executable isEqualToString:@"wetype"] || [executable isEqualToString:@"wetypeinputmethod"]) {
+            return app.processIdentifier;
+        }
+        if ([name containsString:@"wetype"] || [name containsString:@"微信输入法"]) return app.processIdentifier;
+    }
     return 0;
 }
 
@@ -321,7 +348,40 @@ static BOOL isDigitLabel(NSString *s, NSInteger *out) {
     }
     const NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
     pid_t pid = wetypePID();
-    if (pid == 0) { dispatch_async(dispatch_get_main_queue(), ^{ [self updateDiagnosticMessage:@"未找到 WeType 进程"]; [self updateWithWords:@[] keys:@[]]; }); return; }
+    if (pid == 0) {
+        // Process registration can lag behind input-source activation during
+        // login, input-source switching, or a WeType relaunch. Retry briefly
+        // on the existing serial background queue before declaring a miss.
+        for (NSUInteger attempt = 0; attempt < 3 && pid == 0; attempt++) {
+            [NSThread sleepForTimeInterval:0.03];
+            pid = wetypePID();
+        }
+    }
+    if (pid == 0) {
+        self.consecutiveDiscoveryMisses++;
+        NSUInteger missCount = self.consecutiveDiscoveryMisses;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        BOOL shouldLog = (now - self.lastDiscoveryLogTime) > 5.0;
+        if (shouldLog) {
+            self.lastDiscoveryLogTime = now;
+            NSLog(@"[Bridge] WeType discovery miss count=%lu sourceBundle=%@",
+                  (unsigned long)missCount,
+                  currentInputSourceBundleID() ?: @"(none)");
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *message = missCount < 5
+                ? @"正在等待 WeType 进程"
+                : @"未找到 WeType 进程（请确认微信输入法已启用）";
+            [self updateDiagnosticMessage:message];
+            [self updateWithWords:@[] keys:@[]];
+        });
+        return;
+    }
+    if (self.lastPID != pid) {
+        NSLog(@"[Bridge] WeType PID=%d", pid);
+        self.lastPID = pid;
+    }
+    self.consecutiveDiscoveryMisses = 0;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(app, 0.30);
     NSArray *windows = AXValueFor(app, kAXWindowsAttribute);
